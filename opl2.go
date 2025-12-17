@@ -48,10 +48,14 @@ const (
 )
 
 const (
+	OPLClock4    = 14318180 //Hz
+	OPLPrecision = 288      // Amount of precision for internal calculations
+	// (9 channels * 8 bits * 4x oversampling to support OPL3's 18 channels)
+
 	// OPLRATE is the sampling rate that the OPL2/3 outputs samples at, normally
 	// all internal calculations are defined by it.
-	OPLRATE = 14318180.0 / 288.0
-
+	OPLRATE           = float64(OPLClock4) / float64(OPLPrecision)
+	RoundedOPLRATE    = (OPLClock4 + OPLPrecision - 1) / OPLPrecision
 	cTremoloTableSize = 52
 
 	//Try to use most precision for frequencies
@@ -107,7 +111,7 @@ func init() {
 	}
 }
 
-//How much to substract from the base value for the final attenuation
+// How much to substract from the base value for the final attenuation
 var cKslCreateTable = [16]uint8{
 	//0 will always be be lower than 7 * 8
 	64, 32, 24, 19,
@@ -125,7 +129,7 @@ var cFreqCreateTable = [16]uint32{
 	m1(8), m1(9), m1(10), m1(10), m1(12), m1(12), m1(15), m1(15),
 }
 
-//We're not including the highest attack rate, that gets a special value
+// We're not including the highest attack rate, that gets a special value
 var cAttackSamplesTable = [13]uint8{
 	69, 55, 46, 40,
 	35, 29, 23, 20,
@@ -133,7 +137,7 @@ var cAttackSamplesTable = [13]uint8{
 	9,
 }
 
-//On a real opl these values take 8 samples to reach and are based upon larger tables
+// On a real opl these values take 8 samples to reach and are based upon larger tables
 var cEnvelopeIncreaseTable = [13]uint8{
 	4, 5, 6, 7,
 	8, 10, 12, 14,
@@ -143,7 +147,7 @@ var cEnvelopeIncreaseTable = [13]uint8{
 
 var cExpTable = make([]uint16, 256)
 
-//PI table used by WAVEHANDLER
+// PI table used by WAVEHANDLER
 var cSinTable = make([]uint16, 512)
 
 //Layout of the waveform table in 512 entry intervals
@@ -157,19 +161,19 @@ var cSinTable = make([]uint16, 512)
 
 var cWaveTable = make([]int16, 8*512)
 
-//Distance into WaveTable the wave starts
+// Distance into WaveTable the wave starts
 var cWaveBaseTable = [8]uint16{
 	0x000, 0x200, 0x200, 0x800,
 	0xa00, 0xc00, 0x100, 0x400,
 }
 
-//Mask the counter with this
+// Mask the counter with this
 var cWaveMaskTable = [8]uint16{
 	1023, 1023, 511, 511,
 	1023, 1023, 512, 1023,
 }
 
-//Where to start the counter on at keyon
+// Where to start the counter on at keyon
 var cWaveStartTable = [8]uint16{
 	512, 0, 0, 0,
 	0, 512, 512, 256,
@@ -180,23 +184,23 @@ var cMulTable = make([]uint16, 384)
 var cKslTable = make([]uint8, 8*16)
 var cTremoloTable = make([]uint8, cTremoloTableSize)
 
-//Start of a channel behind the chip struct start
+// Start of a channel behind the chip struct start
 var cChanOffsetTable = make([]uint16, 32)
 
-//The lower bits are the shift of the operator vibrato value
-//The highest bit is right shifted to generate -1 or 0 for negation
-//So taking the highest input value of 7 this gives 3, 7, 3, 0, -3, -7, -3, 0
+// The lower bits are the shift of the operator vibrato value
+// The highest bit is right shifted to generate -1 or 0 for negation
+// So taking the highest input value of 7 this gives 3, 7, 3, 0, -3, -7, -3, 0
 var cVibratoTable = [8]int8{
 	1 - 0x00, 0 - 0x00, 1 - 0x00, 30 - 0x00,
 	1 - 0x80, 0 - 0x80, 1 - 0x80, 30 - 0x80,
 }
 
-//Shift strength for the ksl value determined by ksl strength
+// Shift strength for the ksl value determined by ksl strength
 var cKslShiftTable = [4]uint8{
 	31, 1, 2, 0,
 }
 
-//Generate a table index and table shift value using input value from a selected rate
+// Generate a table index and table shift value using input value from a selected rate
 func envelopeSelect(val uint8) (index uint8, shift uint8) {
 	if val < 13*4 { //Rate 0 - 12
 		shift = 12 - (val >> 2)
@@ -211,9 +215,7 @@ func envelopeSelect(val uint8) (index uint8, shift uint8) {
 	return
 }
 
-/*
-	Generate the different waveforms out of the sine/exponetial table using handlers
-*/
+// Generate the different waveforms out of the sine/exponetial table using handlers
 func makeVolume(wave int, volume int) int {
 	total := wave + volume
 	index := total & 0xff
