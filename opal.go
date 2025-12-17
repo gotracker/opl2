@@ -25,7 +25,7 @@ package opl2
 
 // Various constants
 const (
-	OPL3SampleRate = 49716
+	OPL3SampleRate = RoundedOPLRATE
 
 	NumChannels  = 18
 	NumOperators = 36
@@ -443,9 +443,9 @@ func (o *operator) SetWaveform(wave uint16) {
 //
 // Rof is set as follows depending on the KSR setting:
 //
-//  Key scale   0   1   2   3   4   5   6   7   8   9   10  11  12  13  14  15
-//  KSR = 0     0   0   0   0   1   1   1   1   2   2   2   2   3   3   3   3
-//  KSR = 1     0   1   2   3   4   5   6   7   8   9   10  11  12  13  14  15
+//	Key scale   0   1   2   3   4   5   6   7   8   9   10  11  12  13  14  15
+//	KSR = 0     0   0   0   0   1   1   1   1   2   2   2   2   3   3   3   3
+//	KSR = 1     0   1   2   3   4   5   6   7   8   9   10  11  12  13  14  15
 //
 // Note: zero rates are infinite, and are treated separately elsewhere
 func (o *operator) ComputeRates() {
