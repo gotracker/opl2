@@ -396,39 +396,45 @@ func (c *Channel) BlockTemplate(chip *Chip, samples uint32, output []int32, mode
 			if output != nil {
 				o = output[i*2:]
 			}
+
 			c.GeneratePercussion(chip, o, true)
 			continue //Prevent some unitialized value bitching
 		}
 
-		//Do unsigned shift so we can shift out all bits but still stay in 10 bit range otherwise
-		mod := int(uint32(c.old[0]+c.old[1]) >> c.feedback)
+		mod := 0
+		if c.feedback != 31 {
+			mod = int((c.old[0] + c.old[1]) >> c.feedback)
+		}
+
 		c.old[0] = c.old[1]
 		c.old[1] = int32(c.Op(chip, 0).GetSample(mod))
 		var sample int32
 		out0 := int(c.old[0])
-		if mode == sm2AM || mode == sm3AM {
-			sample = int32(out0 + c.Op(chip, 1).GetSample(0))
-		} else if mode == sm2FM || mode == sm3FM {
-			sample = int32(c.Op(chip, 1).GetSample(out0))
-		} else if mode == sm3FMFM {
+		switch mode {
+		case sm2AM, sm3AM:
+			sample = c.old[1] + int32(c.Op(chip, 1).GetSample(0))
+		case sm2FM, sm3FM:
+			sample = int32(c.Op(chip, 1).GetSample(int(c.old[1])))
+		case sm3FMFM:
 			next := int(c.Op(chip, 1).GetSample(out0))
 			next = c.Op(chip, 2).GetSample(next)
 			sample = int32(c.Op(chip, 3).GetSample(next))
-		} else if mode == sm3AMFM {
+		case sm3AMFM:
 			sample = int32(out0)
 			next := int(c.Op(chip, 1).GetSample(0))
 			next = c.Op(chip, 2).GetSample(next)
 			sample += int32(c.Op(chip, 3).GetSample(next))
-		} else if mode == sm3FMAM {
+		case sm3FMAM:
 			sample = int32(c.Op(chip, 1).GetSample(out0))
 			next := int(c.Op(chip, 2).GetSample(0))
 			sample += int32(c.Op(chip, 3).GetSample(next))
-		} else if mode == sm3AMAM {
+		case sm3AMAM:
 			sample = int32(out0)
 			next := int(c.Op(chip, 1).GetSample(0))
 			sample += int32(c.Op(chip, 2).GetSample(next))
 			sample += int32(c.Op(chip, 3).GetSample(0))
 		}
+
 		if output != nil {
 			switch mode {
 			case sm2AM, sm2FM:

@@ -64,8 +64,6 @@ type volumeHandler func() int
 
 // Operator is an OPL2/3 channel operator
 type Operator struct {
-	volHandler volumeHandler
-
 	waveHandler waveHandler //Routine that generate a wave
 
 	waveBase  []int16
@@ -78,16 +76,13 @@ type Operator struct {
 
 	chanData     uint32 //Frequency/octave and derived data coming from whatever channel controls this
 	freqMul      uint32 //Scale channel frequency with this, TODO maybe remove?
-	vibrato      uint32 //Scaled up vibrato strength
 	sustainLevel int32  //When stopping at sustain level stop here
 	totalLevel   int32  //totalLevel is added to every generated volume
 	currentLevel int    //totalLevel + tremolo
 	volume       int32  //The currently active volume
 
-	attackAdd  uint32 //Timers for the different states of the envelope
-	decayAdd   uint32
-	releaseAdd uint32
-	rateIndex  uint32 //Current position of the evenlope
+	clock, outputRate uint64
+	rateIndex         uint32 //Current position of the evenlope
 
 	rateZero uint8 //int for the different states of the envelope having no changes
 	keyOn    uint8 //Bitmask of different values that can generate keyon
@@ -114,6 +109,7 @@ func NewOperator() *Operator {
 // SetupOperator sets up a channel operator to defaults
 func (o *Operator) SetupOperator() {
 	o.SetState(OperatorStateOff)
+	o.outputRate = chipClock
 	o.rateZero = (1 << OperatorStateOff)
 	o.sustainLevel = cEnvMax
 	o.currentLevel = cEnvMax
@@ -126,11 +122,8 @@ func (o *Operator) SetupOperator() {
 func (o *Operator) UpdateAttack(chip *Chip) {
 	rate := uint8(o.reg60 >> 4)
 	if rate != 0 {
-		val := uint8((rate << 2) + o.ksr)
-		o.attackAdd = chip.attackRates[val]
 		o.rateZero &^= uint8(1 << OperatorStateAttack)
 	} else {
-		o.attackAdd = 0
 		o.rateZero |= (1 << OperatorStateAttack)
 	}
 }
@@ -139,11 +132,8 @@ func (o *Operator) UpdateAttack(chip *Chip) {
 func (o *Operator) UpdateDecay(chip *Chip) {
 	rate := uint8(o.reg60 & 0xf)
 	if rate != 0 {
-		val := uint8((rate << 2) + o.ksr)
-		o.decayAdd = chip.linearRates[val]
 		o.rateZero &^= uint8(1 << OperatorStateDecay)
 	} else {
-		o.decayAdd = 0
 		o.rateZero |= (1 << OperatorStateDecay)
 	}
 }
@@ -152,15 +142,12 @@ func (o *Operator) UpdateDecay(chip *Chip) {
 func (o *Operator) UpdateRelease(chip *Chip) {
 	rate := uint8(o.reg80 & 0xf)
 	if rate != 0 {
-		val := uint8((rate << 2) + o.ksr)
-		o.releaseAdd = chip.linearRates[val]
 		o.rateZero &^= uint8(1 << OperatorStateRelease)
 		if (o.reg20 & cMaskSustain) == 0 {
 			o.rateZero &^= uint8(1 << OperatorStateSustain)
 		}
 	} else {
 		o.rateZero |= (1 << OperatorStateRelease)
-		o.releaseAdd = 0
 		if (o.reg20 & cMaskSustain) == 0 {
 			o.rateZero |= (1 << OperatorStateSustain)
 		}
@@ -189,17 +176,12 @@ func (o *Operator) UpdateFrequency() {
 	} else {
 		o.waveAdd = int(freq*o.freqMul) << block
 	}
+
 	if (o.reg20 & cMaskVibrato) != 0 {
 		o.vibStrength = (uint8)(freq >> 7)
 
-		if cWavePrecision != 0 {
-			o.vibrato = (uint32(o.vibStrength) * o.freqMul) >> block
-		} else {
-			o.vibrato = (uint32(o.vibStrength) << block) * o.freqMul
-		}
 	} else {
 		o.vibStrength = 0
-		o.vibrato = 0
 	}
 }
 
@@ -211,9 +193,11 @@ func (o *Operator) UpdateRates(chip *Chip) {
 	if (o.reg20 & cMaskKSR) == 0 {
 		newKsr >>= 2
 	}
+
 	if o.ksr == newKsr {
 		return
 	}
+
 	o.ksr = newKsr
 	o.UpdateAttack(chip)
 	o.UpdateDecay(chip)
@@ -230,7 +214,18 @@ func (o *Operator) RateForward(add uint32) int32 {
 
 // ForwardVolume updates the operator's current volume
 func (o *Operator) ForwardVolume() int {
-	return o.currentLevel + o.volHandler()
+	level := int(o.volume)
+	tick := o.clock / o.outputRate
+	o.clock += chipClock
+	for end := o.clock / o.outputRate; tick < end; tick++ {
+		o.stepEnvelope(tick)
+	}
+
+	if o.state == OperatorStateOff {
+		return cEnvMax
+	}
+
+	return o.currentLevel + level
 }
 
 // ForwardWave updates the operator's current waveform
@@ -247,14 +242,13 @@ func (o *Operator) Write20(chip *Chip, val uint8) {
 	}
 	o.reg20 = val
 	//Shift the tremolo bit over the entire register, saved a branch, YES!
-	o.tremoloMask = val >> 7
-	o.tremoloMask &^= uint8((1 << cEnvExtra) - 1)
+	o.tremoloMask = 0 - (val >> 7)
 	//Update specific features based on changes
 	if (change & cMaskKSR) != 0 {
 		o.UpdateRates(chip)
 	}
 	//With sustain enable the volume doesn't change
-	if (o.reg20&cMaskSustain) != 0 || o.releaseAdd == 0 {
+	if (o.reg20&cMaskSustain) != 0 || o.reg80&15 == 0 {
 		o.rateZero |= (1 << OperatorStateSustain)
 	} else {
 		o.rateZero &^= uint8(1 << OperatorStateSustain)
@@ -305,9 +299,6 @@ func (o *Operator) Write80(chip *Chip, val uint8) {
 
 // WriteE0 writes data to register 0xE0 on the operator
 func (o *Operator) WriteE0(chip *Chip, val uint8) {
-	if (o.regE0 ^ val) != 0 {
-		return
-	}
 	//in opl3 mode you can always selet 7 waveforms regardless of waveformselect
 	waveForm := uint8(val & (uint8(0x3&chip.waveFormMask) | (0x7 & uint8(chip.opl3Active))))
 	o.regE0 = val
@@ -323,82 +314,60 @@ func (o *Operator) WriteE0(chip *Chip, val uint8) {
 // SetState sets the current operator envelope state
 func (o *Operator) SetState(s OperatorState) {
 	o.state = s
-	switch s {
-	default:
-		o.volHandler = o.volHandlerOFF
-	case OperatorStateRelease:
-		o.volHandler = o.volHandlerRELEASE
-	case OperatorStateSustain:
-		o.volHandler = o.volHandlerSUSTAIN
-	case OperatorStateDecay:
-		o.volHandler = o.volHandlerDECAY
+}
+
+func (o *Operator) envelopeStep(rate uint8, tick uint64) int32 {
+	if rate == 0 {
+		return 0
+	}
+
+	combined := rate*4 + o.ksr
+	high := combined >> 2
+	step := int32(1)
+	if high < 12 {
+		shift := 12 - high
+		if tick&((1<<shift)-1) != 0 {
+			return 0
+		}
+
+		tick >>= shift
+	} else {
+		step <<= high - 12
+	}
+
+	half := [4]uint8{0x55, 0x45, 0x11, 0x01}
+	return step >> ((half[combined&3] >> (tick & 7)) & 1)
+}
+
+func (o *Operator) stepEnvelope(tick uint64) {
+	switch o.state {
 	case OperatorStateAttack:
-		o.volHandler = o.volHandlerATTACK
-	}
-}
+		o.volume += (^o.volume * o.envelopeStep(o.reg60>>4, tick)) >> 3
+		if o.volume <= 0 {
+			o.volume = 0
+			o.SetState(OperatorStateDecay)
+		}
 
-func (o *Operator) volHandlerOFF() int {
-	return cEnvMax
-}
+	case OperatorStateDecay:
+		o.volume += o.envelopeStep(o.reg60&15, tick)
+		if o.volume >= o.sustainLevel {
+			o.volume = o.sustainLevel
+			o.SetState(OperatorStateSustain)
+		}
 
-func (o *Operator) volHandlerRELEASE() int {
-	vol := o.volume
-	vol += o.RateForward(o.releaseAdd)
-	if vol >= cEnvMax {
-		o.volume = cEnvMax
-		o.SetState(OperatorStateOff)
-		return cEnvMax
-	}
-	o.volume = vol
-	return int(vol)
-}
+	case OperatorStateSustain:
+		if o.reg20&cMaskSustain != 0 {
+			return
+		}
 
-func (o *Operator) volHandlerSUSTAIN() int {
-	vol := o.volume
-	if (o.reg20 & cMaskSustain) != 0 {
-		return int(vol)
-	}
-	//In sustain phase, but not sustaining, do regular release
-	o.SetState(OperatorStateRelease)
-	return o.volHandlerRELEASE()
-}
-
-func (o *Operator) volHandlerDECAY() int {
-	vol := o.volume
-	vol += o.RateForward(o.decayAdd)
-	if vol >= o.sustainLevel {
-		//Check if we didn't overshoot max attenuation, then just go off
-		if vol >= cEnvMax {
+		fallthrough
+	case OperatorStateRelease:
+		o.volume += o.envelopeStep(o.reg80&15, tick)
+		if o.volume >= cEnvMax {
 			o.volume = cEnvMax
 			o.SetState(OperatorStateOff)
-			return cEnvMax
 		}
-		//Continue as sustain
-		o.rateIndex = 0
-		o.SetState(OperatorStateSustain)
 	}
-	o.volume = vol
-	return int(vol)
-}
-
-func (o *Operator) volHandlerATTACK() int {
-	vol := o.volume
-	change := o.RateForward(o.attackAdd)
-	if change == 0 {
-		return int(vol)
-	}
-	evol := ^vol
-	evol *= change
-	evol >>= 3
-	vol += evol
-	if vol < cEnvMin {
-		o.volume = cEnvMin
-		o.rateIndex = 0
-		o.SetState(OperatorStateDecay)
-		return cEnvMin
-	}
-	o.volume = vol
-	return int(vol)
 }
 
 // Silent returns true if the operator is currently silent
@@ -414,16 +383,16 @@ func (o *Operator) Silent() bool {
 
 // Prepare prepares the operator's data
 func (o *Operator) Prepare(chip *Chip) {
+	o.clock, o.outputRate = chip.clock, chip.outputRate
 	o.currentLevel = int(o.totalLevel) + int(chip.tremoloValue&o.tremoloMask)
 	o.waveCurrent = o.waveAdd
-	if (o.vibStrength >> chip.vibratoShift) != 0 {
-		add := int(o.vibrato) >> chip.vibratoShift
-		//Sign extend over the shift value
-		neg := int(chip.vibratoSign)
-		//Negate the add with -1 or 0
-		add ^= neg
-		add -= neg
-		o.waveCurrent += add
+	if phase := chip.vibratoPhase; phase&3 != 0 && o.vibStrength != 0 {
+		depth := int(o.vibStrength >> (chip.vibratoStrength + (phase & 1)))
+		if phase&4 != 0 {
+			depth = -depth
+		}
+
+		o.waveCurrent += depth * int(o.freqMul) << ((o.chanData >> 10) & 7)
 	}
 }
 
@@ -436,8 +405,14 @@ func (o *Operator) KeyOn(mask uint8) {
 		} else {
 			o.waveIndex = 0
 		}
+
 		o.rateIndex = 0
-		o.SetState(OperatorStateAttack)
+		if o.reg60>>4 == 15 {
+			o.volume = 0
+			o.SetState(OperatorStateDecay)
+		} else {
+			o.SetState(OperatorStateAttack)
+		}
 	}
 	o.keyOn |= mask
 }
@@ -454,15 +429,16 @@ func (o *Operator) KeyOff(mask uint8) {
 
 // GetWave gets the current waveform of the operator
 func (o *Operator) GetWave(index uint, vol int) int {
-	if cDBOPLWave == cWaveHandler {
+	switch cDBOPLWave {
+	case cWaveHandler:
 		return o.waveHandler(index, vol<<(3-cEnvExtra))
-	} else if cDBOPLWave == cWaveTableMul {
+	case cWaveTableMul:
 		wb := o.waveBase[index&uint(o.waveMask)]
 		base := int(wb)
 		mul := int(cMulTable[vol>>cEnvExtra])
 		val := (base * mul) >> cMulSh
 		return val
-	} else if cDBOPLWave == cWaveTableLog {
+	case cWaveTableLog:
 		wave := int32(o.waveBase[index&uint(o.waveMask)])
 		total := uint32(int(wave&0x7fff) + vol<<(3-cEnvExtra))
 		sig := int32(cExpTable[total&0xff])
@@ -471,8 +447,9 @@ func (o *Operator) GetWave(index uint, vol int) int {
 		if wave < 0 {
 			neg = -1
 		}
+
 		return int((sig^neg)-neg) >> exp
-	} else {
+	default:
 		panic("No valid wave routine")
 	}
 }
@@ -485,6 +462,7 @@ func (o *Operator) GetSample(modulation int) int {
 		o.waveIndex += o.waveCurrent
 		return 0
 	}
+
 	index := o.ForwardWave()
 	index = uint(int(index) + modulation)
 	return o.GetWave(index, vol)
