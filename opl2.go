@@ -56,7 +56,8 @@ const (
 	// all internal calculations are defined by it.
 	OPLRATE = 14318180.0 / 288.0
 
-	chipClock = 49716
+	RoundedOPLRATE = (OPLClock4 + OPLPrecision - 1) / OPLPrecision
+	chipClock      = RoundedOPLRATE
 
 	//Try to use most precision for frequencies
 	//Else try to keep different waves in synch
