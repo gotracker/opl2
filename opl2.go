@@ -48,6 +48,10 @@ const (
 )
 
 const (
+	OPLClock4    = 14318180 //Hz
+	OPLPrecision = 288      // Amount of precision for internal calculations
+	// (9 channels * 8 bits * 4x oversampling to support OPL3's 18 channels)
+
 	// OPLRATE is the sampling rate that the OPL2/3 outputs samples at, normally
 	// all internal calculations are defined by it.
 	OPLRATE = 14318180.0 / 288.0
@@ -105,7 +109,7 @@ func init() {
 	}
 }
 
-//How much to substract from the base value for the final attenuation
+// How much to substract from the base value for the final attenuation
 var cKslCreateTable = [16]uint8{
 	//0 will always be be lower than 7 * 8
 	64, 32, 24, 19,
@@ -125,7 +129,7 @@ var cFreqCreateTable = [16]uint32{
 
 var cExpTable = make([]uint16, 256)
 
-//PI table used by WAVEHANDLER
+// PI table used by WAVEHANDLER
 var cSinTable = make([]uint16, 512)
 
 //Layout of the waveform table in 512 entry intervals
@@ -139,19 +143,19 @@ var cSinTable = make([]uint16, 512)
 
 var cWaveTable = make([]int16, 8*512)
 
-//Distance into WaveTable the wave starts
+// Distance into WaveTable the wave starts
 var cWaveBaseTable = [8]uint16{
 	0x000, 0x200, 0x200, 0x800,
 	0xa00, 0xc00, 0x100, 0x400,
 }
 
-//Mask the counter with this
+// Mask the counter with this
 var cWaveMaskTable = [8]uint16{
 	1023, 1023, 511, 511,
 	1023, 1023, 512, 1023,
 }
 
-//Where to start the counter on at keyon
+// Where to start the counter on at keyon
 var cWaveStartTable = [8]uint16{
 	512, 0, 0, 0,
 	0, 512, 512, 256,
@@ -161,7 +165,7 @@ var cMulTable = make([]uint16, 384)
 
 var cKslTable = make([]uint8, 8*16)
 
-//Start of a channel behind the chip struct start
+// Start of a channel behind the chip struct start
 var cChanOffsetTable = make([]uint16, 32)
 
 //Shift strength for the ksl value determined by ksl strength
@@ -169,9 +173,7 @@ var cKslShiftTable = [4]uint8{
 	31, 1, 2, 0,
 }
 
-/*
-	Generate the different waveforms out of the sine/exponetial table using handlers
-*/
+// Generate the different waveforms out of the sine/exponetial table using handlers
 func makeVolume(wave int, volume int) int {
 	total := wave + volume
 	index := total & 0xff

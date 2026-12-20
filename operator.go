@@ -36,7 +36,7 @@ package opl2
 	//DUNNO Keyon in 4op, switch to 2op without keyoff.
 */
 
-//Masks for operator 20 values
+// Masks for operator 20 values
 const (
 	cMaskKSR     = 0x10
 	cMaskSustain = 0x20
@@ -118,7 +118,7 @@ func (o *Operator) SetupOperator() {
 }
 
 // UpdateAttack updates the attack rate on the envelope
-//We zero out when rate == 0
+// We zero out when rate == 0
 func (o *Operator) UpdateAttack(chip *Chip) {
 	rate := uint8(o.reg60 >> 4)
 	if rate != 0 {
