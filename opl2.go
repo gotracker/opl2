@@ -54,9 +54,10 @@ const (
 
 	// OPLRATE is the sampling rate that the OPL2/3 outputs samples at, normally
 	// all internal calculations are defined by it.
-	OPLRATE           = float64(OPLClock4) / float64(OPLPrecision)
-	RoundedOPLRATE    = (OPLClock4 + OPLPrecision - 1) / OPLPrecision
-	cTremoloTableSize = 52
+	OPLRATE = 14318180.0 / 288.0
+
+	RoundedOPLRATE = (OPLClock4 + OPLPrecision - 1) / OPLPrecision
+	chipClock      = RoundedOPLRATE
 
 	//Try to use most precision for frequencies
 	//Else try to keep different waves in synch
@@ -79,8 +80,6 @@ const (
 
 	//Use the same accuracy as the waves
 	cLFOSh = cWaveSh - 10
-	//LFO is controlled by our tremolo 256 sample limit
-	cLFOMax = 256 << cLFOSh
 
 	//Maximum amount of attenuation bits
 	//Envelope goes to 511, 9 bits
@@ -129,22 +128,6 @@ var cFreqCreateTable = [16]uint32{
 	m1(8), m1(9), m1(10), m1(10), m1(12), m1(12), m1(15), m1(15),
 }
 
-// We're not including the highest attack rate, that gets a special value
-var cAttackSamplesTable = [13]uint8{
-	69, 55, 46, 40,
-	35, 29, 23, 20,
-	19, 15, 11, 10,
-	9,
-}
-
-// On a real opl these values take 8 samples to reach and are based upon larger tables
-var cEnvelopeIncreaseTable = [13]uint8{
-	4, 5, 6, 7,
-	8, 10, 12, 14,
-	16, 20, 24, 28,
-	32,
-}
-
 var cExpTable = make([]uint16, 256)
 
 // PI table used by WAVEHANDLER
@@ -182,37 +165,13 @@ var cWaveStartTable = [8]uint16{
 var cMulTable = make([]uint16, 384)
 
 var cKslTable = make([]uint8, 8*16)
-var cTremoloTable = make([]uint8, cTremoloTableSize)
 
 // Start of a channel behind the chip struct start
 var cChanOffsetTable = make([]uint16, 32)
 
-// The lower bits are the shift of the operator vibrato value
-// The highest bit is right shifted to generate -1 or 0 for negation
-// So taking the highest input value of 7 this gives 3, 7, 3, 0, -3, -7, -3, 0
-var cVibratoTable = [8]int8{
-	1 - 0x00, 0 - 0x00, 1 - 0x00, 30 - 0x00,
-	1 - 0x80, 0 - 0x80, 1 - 0x80, 30 - 0x80,
-}
-
-// Shift strength for the ksl value determined by ksl strength
+//Shift strength for the ksl value determined by ksl strength
 var cKslShiftTable = [4]uint8{
 	31, 1, 2, 0,
-}
-
-// Generate a table index and table shift value using input value from a selected rate
-func envelopeSelect(val uint8) (index uint8, shift uint8) {
-	if val < 13*4 { //Rate 0 - 12
-		shift = 12 - (val >> 2)
-		index = val & 3
-	} else if val < 15*4 { //rate 13 - 14
-		shift = 0
-		index = val - 12*4
-	} else { //rate 15 and up
-		shift = 0
-		index = 12
-	}
-	return
 }
 
 // Generate the different waveforms out of the sine/exponetial table using handlers
@@ -381,11 +340,5 @@ func init() {
 			//*4 for the final range to match attenuation range
 			cKslTable[oct*16+i] = uint8(val * 4)
 		}
-	}
-	//Create the Tremolo table, just increase and decrease a triangle wave
-	for i := uint8(0); i < cTremoloTableSize/2; i++ {
-		val := uint8(i << cEnvExtra)
-		cTremoloTable[i] = val
-		cTremoloTable[cTremoloTableSize-1-i] = val
 	}
 }

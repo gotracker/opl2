@@ -1,14 +1,15 @@
 package opl2_test
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"math"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/gotracker/opl2"
-	"github.com/pkg/errors"
 )
 
 var (
@@ -31,7 +32,9 @@ func detectChip(c *opl2.Chip) error {
 	status1 := c.ReadStatus()
 	testStatus1 := status1 & 0xE0
 	if testStatus1 != 0x00 {
-		return errors.Wrapf(errIrqFailure, "expected status of 00 was not found, got %0.2X instead", testStatus1)
+		return fmt.Errorf("expected status of 00 was not found, got %0.2X instead: %w",
+			testStatus1,
+			errIrqFailure)
 	}
 
 	// Write FF to Timer 1
@@ -45,7 +48,9 @@ func detectChip(c *opl2.Chip) error {
 	status2 := c.ReadStatus()
 	testStatus2 := status2 & 0xE0
 	if testStatus2 != 0xC0 {
-		return errors.Wrapf(errIrqFailure, "expected status of C0 was not found, got %0.2X instead", testStatus2)
+		return fmt.Errorf("expected status of C0 was not found, got %0.2X instead: %w",
+			testStatus2,
+			errIrqFailure)
 	}
 
 	// Reset both timers
@@ -65,11 +70,15 @@ func detectOPLVersion(c *opl2.Chip, opl3Expected bool) error {
 	testStatus3 := status3 & 0x06
 	if opl3Expected {
 		if testStatus3 != 0x00 {
-			return errors.Wrapf(errOPL3ChipNotDetected, "expected status of 00 was not found, got %0.2X instead", testStatus3)
+			return fmt.Errorf("expected status of 00 was not found, got %0.2X instead: %w",
+				testStatus3,
+				errOPL3ChipNotDetected)
 		}
 	} else {
 		if testStatus3 == 0x00 {
-			return errors.Wrapf(errOPL2ChipNotDetected, "expected status of non-00 was not found, got %0.2X instead", testStatus3)
+			return fmt.Errorf("expected status of non-00 was not found, got %0.2X instead: %w",
+				testStatus3,
+				errOPL2ChipNotDetected)
 		}
 	}
 

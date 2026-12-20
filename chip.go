@@ -41,8 +41,8 @@ import "time"
 // Chip is the current state and emulator of the YM3812/YM262 OPL2/3 chip
 type Chip struct {
 	//This is used as the base counter for vibrato and tremolo
-	lfoCounter uint32
-	lfoAdd     uint32
+	clock, nextClock uint64
+	outputRate       uint64
 
 	noiseCounter uint32
 	noiseAdd     uint32
@@ -50,10 +50,6 @@ type Chip struct {
 
 	//Frequency scales for the different multiplications
 	freqMul [16]uint32
-	//Rates for decay and release for rate of this chip
-	linearRates [76]uint32
-	//Best match attack rates for the rate of this chip
-	attackRates [76]uint32
 
 	//18 channels with 2 operators each
 	ch [18]Channel
@@ -62,10 +58,7 @@ type Chip struct {
 	reg08           uint8
 	reg04           uint8
 	regBD           uint8
-	vibratoIndex    uint8
-	tremoloIndex    uint8
-	vibratoSign     int8
-	vibratoShift    uint8
+	vibratoPhase    uint8
 	tremoloValue    uint8
 	vibratoStrength uint8
 	tremoloStrength uint8
@@ -144,19 +137,12 @@ func (c *Chip) GetChannelByIndex(i uint32) *Channel {
 
 // GetOperatorByIndex gets the operator indexed by `i` that satisfies the channel offset gap (skips)
 func (c *Chip) GetOperatorByIndex(i uint32) *Operator {
-	if i%8 >= 6 || (i/8)%4 == 3 {
+	if i >= 64 || i%8 >= 6 || (i/8)%4 == 3 {
 		return nil
 	}
-	chNum := (i/8)*3 + (i%8)%3
-	//Make sure we use 16 and up for the 2nd range to match the chanoffset gap
-	if chNum >= 12 {
-		chNum += 16 - 12
-	}
-	opNum := (i % 8) / 3
-	if int(chNum) < len(c.ch) {
-		return &c.ch[chNum].op[opNum]
-	}
-	return nil
+
+	channel := (i/32)*16 + ((i/8)%4)*3 + (i%8)%3
+	return &c.GetChannelByIndex(channel).op[(i%8)/3]
 }
 
 // ForwardNoise updates the noise values and returns the new value
@@ -174,33 +160,29 @@ func (c *Chip) ForwardNoise() uint32 {
 
 // ForwardLFO updates the internal LFOs and returns the amount of samples they updated by
 func (c *Chip) ForwardLFO(samples uint32) uint32 {
-	//Current vibrato value, runs 4x slower than tremolo
-	vibVal := cVibratoTable[c.vibratoIndex>>2]
-	c.vibratoSign = 0
-	if vibVal < 0 {
-		c.vibratoSign = -1
+	c.clock = c.nextClock
+	tick := c.clock / c.outputRate
+	c.vibratoPhase = uint8(tick/1024) & 7
+	phase := tick % 13440
+	span := 256 - phase%256
+	if phase >= 6720 {
+		phase = 13440 - phase
+		span = phase%256 + 1
+	} else if phase >= 6656 {
+		span = 6721 - phase
 	}
-	c.vibratoShift = uint8(vibVal)&7 + c.vibratoStrength
-	c.tremoloValue = cTremoloTable[c.tremoloIndex] >> c.tremoloStrength
 
-	//Check hom many samples there can be done before the value changes
-	todo := uint32(cLFOMax) - c.lfoCounter
-	count := (todo + c.lfoAdd - 1) / c.lfoAdd
+	c.tremoloValue = uint8(phase/256) >> c.tremoloStrength
+	if untilVibrato := 1024 - tick%1024; untilVibrato < span {
+		span = untilVibrato
+	}
+
+	count := uint32(((tick+span)*c.outputRate - c.clock + chipClock - 1) / chipClock)
 	if count > samples {
 		count = samples
-		c.lfoCounter += count * c.lfoAdd
-	} else {
-		c.lfoCounter += count * c.lfoAdd
-		c.lfoCounter &= uint32(cLFOMax) - 1
-		//Maximum of 7 vibrato value * 4
-		c.vibratoIndex = (c.vibratoIndex + 1) & 31
-		//Clip tremolo to the the table size
-		if c.tremoloIndex+1 < cTremoloTableSize {
-			c.tremoloIndex++
-		} else {
-			c.tremoloIndex = 0
-		}
 	}
+
+	c.nextClock += uint64(count) * chipClock
 
 	// update timers, if applicable
 	if (c.reg04 & 0x01) != 0 {
@@ -505,12 +487,9 @@ func (c *Chip) Setup(rate uint32, chipIsOPL3 int) {
 	c.noiseAdd = uint32(0.5 + scale*float64(uint32(1)<<cLFOSh))
 	c.noiseCounter = 0
 	c.noiseValue = 1 //Make sure it triggers the noise xor the first time
-	//The low frequency oscillation counter
-	//Every time his overflows vibrato and tremoloindex are increased
-	c.lfoAdd = uint32(0.5 + scale*float64(uint32(1)<<cLFOSh))
-	c.lfoCounter = 0
-	c.vibratoIndex = 0
-	c.tremoloIndex = 0
+	c.clock, c.nextClock = 0, 0
+	c.outputRate = uint64(rate)
+	c.vibratoPhase, c.tremoloValue = 0, 0
 	c.timer1Per = uint8(0.5 + (time.Microsecond*80).Seconds()*float64(rate))
 	c.timer1Rem = c.timer1Per
 	c.timer2Per = uint8(0.5 + (time.Microsecond*320).Seconds()*float64(rate))
@@ -530,65 +509,6 @@ func (c *Chip) Setup(rate uint32, chipIsOPL3 int) {
 		}
 	}
 
-	//-3 since the real envelope takes 8 steps to reach the single value we supply
-	for i := uint8(0); i < 76; i++ {
-		index, shift := envelopeSelect(i)
-		c.linearRates[i] = uint32(scale * float64(uint(cEnvelopeIncreaseTable[index])<<(cRateSh+cEnvExtra-shift-3)))
-	}
-	//Generate the best matching attack rate
-	for i := uint8(0); i < 62; i++ {
-		index, shift := envelopeSelect(i)
-		//Original amount of samples the attack would take
-		original := int32(float64(uint(cAttackSamplesTable[index])<<shift) / scale)
-
-		guessAdd := int32(scale * float64(uint(cEnvelopeIncreaseTable[index])<<(cRateSh-shift-3)))
-		bestAdd := guessAdd
-		bestDiff := uint32(1) << 30
-		for passes := uint32(0); passes < 16; passes++ {
-			volume := int32(cEnvMax)
-			samples := int32(0)
-			count := uint32(0)
-			for volume > 0 && samples < original*2 {
-				count += uint32(guessAdd)
-				change := int32(count) >> cRateSh
-				count &= cRateMask
-				if change != 0 { // less than 1 %
-					volume += (^volume * change) >> 3
-				}
-				samples++
-
-			}
-			diff := original - samples
-			lDiff := uint32(diff)
-			if diff < 0 {
-				lDiff = uint32(-diff)
-			}
-			//Init last on first pass
-			if lDiff < bestDiff {
-				bestDiff := lDiff
-				bestAdd = guessAdd
-				if bestDiff != 0 {
-					break
-				}
-			}
-			//Below our target
-			if diff < 0 {
-				//Better than the last time
-				mul := ((original - diff) << 12) / original
-				guessAdd = (guessAdd * mul) >> 12
-				guessAdd++
-			} else if diff > 0 {
-				mul := ((original - diff) << 12) / original
-				guessAdd = (guessAdd * mul) >> 12
-				guessAdd--
-			}
-		}
-		c.attackRates[i] = uint32(bestAdd)
-	}
-	for i := uint8(62); i < 76; i++ {
-		//This should provide instant volume maximizing
-		c.attackRates[i] = uint32(8) << cRateSh
-	}
 	//Setup the channels with the correct four op flags
 	//Channels are accessed through a table so they appear linear here
 	c.ch[0].fourMask = 0x00 | (1 << 0)
@@ -624,5 +544,13 @@ func (c *Chip) Setup(rate uint32, chipIsOPL3 int) {
 	for i := uint32(0); i < 255; i++ {
 		c.WriteReg(i, 0xff)
 		c.WriteReg(i, 0x0)
+	}
+
+	for slot := range c.ch {
+		for index := range c.ch[slot].op {
+			op := &c.ch[slot].op[index]
+			op.volume = cEnvMax
+			op.SetState(OperatorStateOff)
+		}
 	}
 }
