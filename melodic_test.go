@@ -97,6 +97,21 @@ func TestMelodicPitchAndScale(t *testing.T) {
 	}
 }
 
+func TestOpalAttack(t *testing.T) {
+	chip := NewOpal(49716)
+	chip.WriteReg(0x60, 0xc0)
+	chip.WriteReg(0xb0, 0x20)
+	for frame, want := range []int16{511, 447, 447, 391, 391, 342} {
+		chip.Output()
+		if got := chip.Op[0].EnvelopeLevel; got != want {
+			t.Fatalf("frame %d: attenuation %d, want %d",
+				frame,
+				got,
+				want)
+		}
+	}
+}
+
 func TestMelodicEnvelope(t *testing.T) {
 	chip := NewChip(49716, false)
 	op := chip.GetOperatorByIndex(0)
