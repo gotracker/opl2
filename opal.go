@@ -153,23 +153,28 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 	if o.VibratoEnable {
 		phaseStep += uint32(vibrato)
 	}
+
 	o.Phase += (phaseStep * uint32(o.FreqMultTimes2)) / 2
 
 	leveltemp := uint16(0)
 	if o.TremoloEnable {
 		leveltemp = o.Master.TremoloLevel
 	}
+
 	level := (uint16(o.EnvelopeLevel) + o.OutputLevel + o.KeyScaleLevel + leveltemp) << 3
 
 	switch o.EnvelopeStage {
 	case envStageAtt: // Attack stage
-		add := uint16((o.AttackAdd>>o.AttackTab[o.Master.Clock>>o.AttackShift&7])*^uint16(o.EnvelopeLevel)) >> 3
+		step := o.AttackAdd >> o.AttackTab[o.Master.Clock>>o.AttackShift&7]
+		add := (int32(step) * ^int32(o.EnvelopeLevel)) >> 3
 		if o.AttackRate == 0 {
 			add = 0
 		}
+
 		if o.AttackMask != 0 && (o.Master.Clock&o.AttackMask) != 0 {
 			add = 0
 		}
+
 		o.EnvelopeLevel += int16(add)
 		if o.EnvelopeLevel <= 0 {
 			o.EnvelopeLevel = 0
@@ -181,9 +186,11 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 		if o.DecayRate == 0 {
 			add = 0
 		}
+
 		if o.DecayMask != 0 && (o.Master.Clock&o.DecayMask) != 0 {
 			add = 0
 		}
+
 		o.EnvelopeLevel += int16(add)
 		if o.EnvelopeLevel >= int16(o.SustainLevel) {
 			o.EnvelopeLevel = int16(o.SustainLevel)
@@ -194,6 +201,7 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 		if o.SustainMode {
 			break
 		}
+
 		o.EnvelopeStage = envStageRel
 		fallthrough
 
@@ -202,9 +210,11 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 		if o.ReleaseRate == 0 {
 			add = 0
 		}
+
 		if o.ReleaseMask != 0 && (o.Master.Clock&o.ReleaseMask) != 0 {
 			add = 0
 		}
+
 		o.EnvelopeLevel += int16(add)
 		if o.EnvelopeLevel >= 0x1FF {
 			o.EnvelopeLevel = 0x1FF
@@ -236,9 +246,9 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 		if (phase & 0x100) != 0 {
 			offset ^= 0xFF
 		}
+
 		logsin = opalLogSinTable[offset]
 		negate = (phase & 0x200) != 0
-		break
 
 	case 1: // Half sine wave
 		if (phase & 0x200) != 0 {
@@ -246,22 +256,21 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 		} else if (phase & 0x100) != 0 {
 			offset ^= 0xFF
 		}
+
 		logsin = opalLogSinTable[offset]
-		break
 
 	case 2: // Positive sine wave
 		if (phase & 0x100) != 0 {
 			offset ^= 0xFF
 		}
 		logsin = opalLogSinTable[offset]
-		break
 
 	case 3: // Quarter positive sine wave
 		if (phase & 0x100) != 0 {
 			offset = 0
 		}
+
 		logsin = opalLogSinTable[offset]
-		break
 
 	case 4: // Double-speed sine wave
 		if (phase & 0x200) != 0 {
@@ -276,7 +285,6 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 		}
 
 		logsin = opalLogSinTable[offset]
-		break
 
 	case 5: // Double-speed positive sine wave
 		if (phase & 0x200) != 0 {
@@ -289,12 +297,10 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 		}
 
 		logsin = opalLogSinTable[offset]
-		break
 
 	case 6: // Square wave
 		logsin = 0
 		negate = (phase & 0x200) != 0
-		break
 
 	case 7: // Exponentiation wave
 		logsin = phase & 0x1FF
@@ -302,17 +308,14 @@ func (o *operator) Output(_ uint16, phaseStep uint32, vibrato int16, mod int16, 
 			logsin ^= 0x1FF
 			negate = true
 		}
+
 		logsin <<= 3
-		break
 
 	default: // unknown
 		panic("unknown wave function!")
 	}
 
-	mix := uint16(logsin + level)
-	if mix > 0x1FFF {
-		mix = 0x1FFF
-	}
+	mix := min(uint16(logsin+level), 0x1FFF)
 
 	// From the OPLx decapsulated docs:
 	// "When such a table is used for calculation of the exponential, the table is read at the
@@ -453,6 +456,7 @@ func (o *operator) ComputeRates() {
 	if o.KeyScaleRate {
 		scaleSh = 0
 	}
+
 	combinedRate := o.AttackRate*4 + (o.Chan.GetKeyScaleNumber() >> scaleSh)
 	rateHi := combinedRate >> 2
 	rateLo := combinedRate & 3
@@ -461,11 +465,13 @@ func (o *operator) ComputeRates() {
 	if rateHi < 12 {
 		o.AttackShift = 12 - rateHi
 	}
+
 	o.AttackMask = (1 << o.AttackShift) - 1
 	o.AttackAdd = 1 << (rateHi - 12)
 	if rateHi < 12 {
 		o.AttackAdd = 1
 	}
+
 	o.AttackTab = opalRateTables[rateLo][:]
 
 	// Attack rate of 15 is always instant
@@ -481,11 +487,13 @@ func (o *operator) ComputeRates() {
 	if rateHi < 12 {
 		o.DecayShift = 12 - rateHi
 	}
+
 	o.DecayMask = (1 << o.DecayShift) - 1
 	o.DecayAdd = 1 << (rateHi - 12)
 	if rateHi < 12 {
 		o.DecayAdd = 1
 	}
+
 	o.DecayTab = opalRateTables[rateLo][:]
 
 	combinedRate = o.ReleaseRate*4 + (o.Chan.GetKeyScaleNumber() >> scaleSh)
@@ -496,11 +504,13 @@ func (o *operator) ComputeRates() {
 	if rateHi < 12 {
 		o.ReleaseShift = 12 - rateHi
 	}
+
 	o.ReleaseMask = (1 << o.ReleaseShift) - 1
 	o.ReleaseAdd = 1 << (rateHi - 12)
 	if rateHi < 12 {
 		o.ReleaseAdd = 1
 	}
+
 	o.ReleaseTab = opalRateTables[rateLo][:]
 }
 
